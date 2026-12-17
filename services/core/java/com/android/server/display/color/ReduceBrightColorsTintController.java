@@ -46,6 +46,11 @@ public class ReduceBrightColorsTintController extends TintController {
     private final float[] mCoefficients = new float[3];
 
     private int mStrength;
+    private boolean mBacklightBlanked;
+
+    boolean isBacklightBlanked() {
+        return mBacklightBlanked;
+    }
 
     private Context mContext;
 
@@ -112,11 +117,14 @@ public class ReduceBrightColorsTintController extends TintController {
 
     @Override
     public void setActivated(Boolean isActivated) {
+        final boolean wasBlanked = mBacklightBlanked;
         super.setActivated(isActivated);
         Slog.i(ColorDisplayService.TAG, (isActivated != null && isActivated)
                 ? "Turning on reduce bright colors" : "Turning off reduce bright colors");
         File brightnessFile = BrightnessUtils.getBrightnessFile();
+        mBacklightBlanked = Boolean.TRUE.equals(isActivated) && brightnessFile != null;
         if (Objects.isNull(brightnessFile)) {
+            Slog.w(ColorDisplayService.TAG, "No supported backlight node for screen-off");
             new Handler(Looper.getMainLooper()).post(
                     () -> Toast.makeText(mContext, "当前机型不支持息屏", Toast.LENGTH_LONG).show());
             return;
@@ -135,7 +143,10 @@ public class ReduceBrightColorsTintController extends TintController {
                 }
             }
         } else {
-            BrightnessUtils.switchBlankScreen(false);
+            // Initial setup also calls setActivated(false); don't override boot brightness.
+            if (wasBlanked) {
+                BrightnessUtils.switchBlankScreen(false);
+            }
             SystemProperties.set("persist.sys.block_touch", "0");
         }
     }

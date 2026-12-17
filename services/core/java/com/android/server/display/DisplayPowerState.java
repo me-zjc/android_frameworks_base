@@ -62,6 +62,7 @@ final class DisplayPowerState {
     private float mScreenBrightness;
     private float mSdrScreenBrightness;
     private boolean mScreenReady;
+    private boolean mBacklightBlanked;
     private boolean mScreenUpdatePending;
 
     private boolean mColorFadePrepared;
@@ -328,6 +329,7 @@ final class DisplayPowerState {
         pw.println("  mScreenState=" + Display.stateToString(mScreenState));
         pw.println("  mScreenBrightness=" + mScreenBrightness);
         pw.println("  mSdrScreenBrightness=" + mSdrScreenBrightness);
+        pw.println("  mBacklightBlanked=" + mBacklightBlanked);
         pw.println("  mScreenReady=" + mScreenReady);
         pw.println("  mScreenUpdatePending=" + mScreenUpdatePending);
         pw.println("  mColorFadePrepared=" + mColorFadePrepared);
@@ -376,16 +378,24 @@ final class DisplayPowerState {
         }
     }
 
+    // Keep the logical display on and preserve the requested brightness for unblanking.
+    void setBacklightBlanked(boolean blanked) {
+        if (mBacklightBlanked != blanked) {
+            mBacklightBlanked = blanked;
+            mScreenReady = false;
+            scheduleScreenUpdate();
+        }
+    }
+
     private final Runnable mScreenUpdateRunnable = new Runnable() {
         @Override
         public void run() {
             mScreenUpdatePending = false;
 
-            float brightnessState = mScreenState != Display.STATE_OFF
-                    && mColorFadeLevel > 0f ? mScreenBrightness : PowerManager.BRIGHTNESS_OFF_FLOAT;
-            float sdrBrightnessState = mScreenState != Display.STATE_OFF
-                    && mColorFadeLevel > 0f
-                            ? mSdrScreenBrightness : PowerManager.BRIGHTNESS_OFF_FLOAT;
+            final boolean lit = mScreenState != Display.STATE_OFF && mColorFadeLevel > 0f
+                    && !mBacklightBlanked;
+            float brightnessState = lit ? mScreenBrightness : PowerManager.BRIGHTNESS_OFF_FLOAT;
+            float sdrBrightnessState = lit ? mSdrScreenBrightness : PowerManager.BRIGHTNESS_OFF_FLOAT;
             if (mPhotonicModulator.setState(mScreenState, brightnessState, sdrBrightnessState)) {
                 if (DEBUG) {
                     Slog.d(TAG, "Screen ready");

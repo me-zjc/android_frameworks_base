@@ -55,6 +55,7 @@ import android.hardware.display.Time;
 import android.net.Uri;
 import android.opengl.Matrix;
 import android.os.Binder;
+import android.os.FileUtils;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
@@ -63,6 +64,7 @@ import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings.Secure;
 import android.provider.Settings.System;
+import android.util.BrightnessUtils;
 import android.util.MathUtils;
 import android.util.Slog;
 import android.util.SparseIntArray;
@@ -81,7 +83,9 @@ import com.android.server.twilight.TwilightListener;
 import com.android.server.twilight.TwilightManager;
 import com.android.server.twilight.TwilightState;
 
+import java.io.File;
 import java.io.FileDescriptor;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.lang.ref.WeakReference;
 import java.time.DateTimeException;
@@ -114,6 +118,11 @@ public final class ColorDisplayService extends SystemService {
     private static final int MSG_APPLY_GLOBAL_SATURATION = 4;
     private static final int MSG_APPLY_DISPLAY_WHITE_BALANCE = 5;
     private static final int MSG_APPLY_REDUCE_BRIGHT_COLORS = 6;
+    private static final int MSG_REASSERT_BACKLIGHT_OFF = 7;
+    private static final long REASSERT_BACKLIGHT_OFF_DELAY_MS = 500;
+    private static final String BOOT_SCREEN_OFF_SECONDS = "lineage_boot_screen_off_seconds";
+    // Relative to the configured activation time, not to the start of boot.
+    private static final long[] BOOT_BACKLIGHT_CHECKS_MS = {2000, 5000, 10000};
 
     /**
      * Return value if a setting has not been set.
@@ -165,6 +174,8 @@ public final class ColorDisplayService extends SystemService {
     private int mCurrentUser = UserHandle.USER_NULL;
     private ContentObserver mUserSetupObserver;
     private boolean mBootCompleted;
+    private boolean mBootScreenOffChecked;
+    private final Object mBootScreenOffToken = new Object();
 
     private ContentObserver mContentObserver;
 
@@ -435,10 +446,73 @@ public final class ColorDisplayService extends SystemService {
                 onReduceBrightColorsActivationChanged(/*userInitiated*/ false);
                 mHandler.sendEmptyMessage(MSG_APPLY_REDUCE_BRIGHT_COLORS);
             }
+            // Only the first setup follows boot. Later setups are user switches.
+            if (!mBootScreenOffChecked) {
+                mBootScreenOffChecked = true;
+                scheduleBootScreenOff();
+            }
         }
     }
 
+    private void scheduleBootScreenOff() {
+        final int user = mCurrentUser;
+        final ContentResolver cr = getContext().getContentResolver();
+        final int seconds = Secure.getIntForUser(cr, BOOT_SCREEN_OFF_SECONDS, 0, user);
+        if (seconds < 1 || seconds > 60) {
+            Slog.i(TAG, "Boot screen-off disabled for user " + user);
+            return;
+        }
+        Slog.i(TAG, "Boot screen-off scheduled in " + seconds + "s for user " + user);
+        mHandler.postDelayed(() -> {
+            if (mCurrentUser != user
+                    || Secure.getIntForUser(cr, BOOT_SCREEN_OFF_SECONDS, 0, user) == 0) {
+                Slog.i(TAG, "Boot screen-off cancelled");
+                return;
+            }
+            // A restored tile can already be on. Writing the same value need not notify
+            // the observer, so reapply the hardware state explicitly in that case.
+            if (Secure.getIntForUser(cr, Secure.REDUCE_BRIGHT_COLORS_ACTIVATED, 0, user) == 1) {
+                onReduceBrightColorsActivationChanged(/* userInitiated */ false);
+                mHandler.sendEmptyMessage(MSG_APPLY_REDUCE_BRIGHT_COLORS);
+            } else if (!setReduceBrightColorsActivatedInternal(true)) {
+                Slog.w(TAG, "Boot screen-off request failed");
+                return;
+            }
+            Slog.i(TAG, "Boot screen-off requested");
+            // Boot-time backlight writes can outlast the normal shade animation. Never
+            // toggle the tile here: a user who turns it off must keep control of the screen.
+            for (long delay : BOOT_BACKLIGHT_CHECKS_MS) {
+                mHandler.postDelayed(() -> reassertBootBacklightOff(user, delay),
+                        mBootScreenOffToken, delay);
+            }
+        }, mBootScreenOffToken, seconds * 1000L);
+    }
+
+    private void reassertBootBacklightOff(int user, long delay) {
+        final ContentResolver cr = getContext().getContentResolver();
+        if (mCurrentUser != user || !mReduceBrightColorsTintController.isBacklightBlanked()
+                || Secure.getIntForUser(cr, BOOT_SCREEN_OFF_SECONDS, 0, user) <= 0
+                || Secure.getIntForUser(cr, Secure.REDUCE_BRIGHT_COLORS_ACTIVATED, 0, user) != 1) {
+            mHandler.removeCallbacksAndMessages(mBootScreenOffToken);
+            return;
+        }
+        final File node = BrightnessUtils.getBrightnessFile();
+        if (node == null) {
+            Slog.w(TAG, "Boot screen-off: backlight node unavailable");
+            return;
+        }
+        try {
+            Slog.i(TAG, "Boot screen-off +" + delay + "ms: brightness before reassert="
+                    + FileUtils.readTextFile(node, 32, null).trim());
+        } catch (IOException e) {
+            Slog.w(TAG, "Boot screen-off: cannot read backlight", e);
+        }
+        BrightnessUtils.switchBlankScreen(true);
+    }
+
     private void tearDown() {
+        mHandler.removeCallbacksAndMessages(mBootScreenOffToken);
+        mHandler.removeMessages(MSG_REASSERT_BACKLIGHT_OFF);
         Slog.d(TAG, "tearDown: currentUser=" + mCurrentUser);
 
         if (mContentObserver != null) {
@@ -615,7 +689,17 @@ public final class ColorDisplayService extends SystemService {
         }
         final boolean activated = Secure.getIntForUser(getContext().getContentResolver(),
                 Secure.REDUCE_BRIGHT_COLORS_ACTIVATED, 0, mCurrentUser) == 1;
+        mHandler.removeMessages(MSG_REASSERT_BACKLIGHT_OFF);
+        // The initial boot reset also reports false, before any blanking has occurred.
+        if (!activated && mReduceBrightColorsTintController.isBacklightBlanked()) {
+            mHandler.removeCallbacksAndMessages(mBootScreenOffToken);
+        }
         mReduceBrightColorsTintController.setActivated(activated);
+        if (mReduceBrightColorsTintController.isBacklightBlanked()) {
+            // Reassert once after in-flight brightness updates and the shade animation settle.
+            mHandler.sendEmptyMessageDelayed(MSG_REASSERT_BACKLIGHT_OFF,
+                    REASSERT_BACKLIGHT_OFF_DELAY_MS);
+        }
         if (mReduceBrightColorsListener != null) {
             mReduceBrightColorsListener.onReduceBrightColorsActivationChanged(activated,
                     userInitiated);
@@ -1517,6 +1601,10 @@ public final class ColorDisplayService extends SystemService {
             return mReduceBrightColorsTintController.isActivated();
         }
 
+        public boolean isBacklightBlanked() {
+            return mReduceBrightColorsTintController.isBacklightBlanked();
+        }
+
         public int getReduceBrightColorsStrength() {
             return mReduceBrightColorsTintController.getStrength();
         }
@@ -1588,6 +1676,13 @@ public final class ColorDisplayService extends SystemService {
                 case MSG_APPLY_GLOBAL_SATURATION:
                     mGlobalSaturationTintController.setMatrix(msg.arg1);
                     applyTint(mGlobalSaturationTintController, false);
+                    break;
+                case MSG_REASSERT_BACKLIGHT_OFF:
+                    if (mReduceBrightColorsTintController.isBacklightBlanked()
+                            && Secure.getIntForUser(getContext().getContentResolver(),
+                                    Secure.REDUCE_BRIGHT_COLORS_ACTIVATED, 0, mCurrentUser) == 1) {
+                        BrightnessUtils.switchBlankScreen(true);
+                    }
                     break;
                 case MSG_APPLY_REDUCE_BRIGHT_COLORS:
                     applyTint(mReduceBrightColorsTintController, true);

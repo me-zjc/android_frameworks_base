@@ -52,15 +52,14 @@ public class BrightnessUtils {
         }
         String targetValue = blank ? "0" : "800";
         try {
-            // 读取当前亮度
-            String currentValue;
-            try (BufferedReader reader = new BufferedReader(new FileReader(brightnessFile))) {
-                currentValue = reader.readLine();
-            }
-            // 判断是否需要写
-            if (targetValue.equals(currentValue)) {
-                // 已经是目标值，直接返回
-                return;
+            // brightness reports the requested value, not whether the panel applied it.
+            // Always send zero, even if an earlier backlight request already reads as zero.
+            if (!blank) {
+                try (BufferedReader reader = new BufferedReader(new FileReader(brightnessFile))) {
+                    if (targetValue.equals(reader.readLine())) {
+                        return;
+                    }
+                }
             }
             // 写入新值
             try (FileOutputStream fos = new FileOutputStream(brightnessFile)) {
