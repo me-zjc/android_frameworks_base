@@ -271,6 +271,26 @@ public class DisplayManagerServiceTest {
     }
 
     @Test
+    public void testBacklightBlankingOnlyDisablesDefaultInternalTouch() {
+        DisplayViewport viewport = new DisplayViewport();
+        viewport.type = DisplayViewport.VIEWPORT_INTERNAL;
+        viewport.displayId = Display.DEFAULT_DISPLAY;
+        assertTrue(DisplayManagerService.isViewportActive(viewport, Display.STATE_ON, false));
+        assertFalse(DisplayManagerService.isViewportActive(viewport, Display.STATE_ON, true));
+        assertTrue(DisplayManagerService.isViewportActive(viewport, Display.STATE_ON, false));
+        assertFalse(DisplayManagerService.isViewportActive(viewport, Display.STATE_OFF, false));
+        assertFalse(DisplayManagerService.isViewportActive(viewport, Display.STATE_DOZE, false));
+
+        viewport.displayId = Display.DEFAULT_DISPLAY + 1;
+        assertTrue(DisplayManagerService.isViewportActive(viewport, Display.STATE_ON, true));
+        viewport.displayId = Display.DEFAULT_DISPLAY;
+        viewport.type = DisplayViewport.VIEWPORT_EXTERNAL;
+        assertTrue(DisplayManagerService.isViewportActive(viewport, Display.STATE_ON, true));
+        viewport.type = DisplayViewport.VIEWPORT_VIRTUAL;
+        assertTrue(DisplayManagerService.isViewportActive(viewport, Display.STATE_ON, true));
+    }
+
+    @Test
     public void testPhysicalViewports() {
         // This is to update the display device config such that DisplayManagerService can ignore
         // the usage of SensorManager, which is available only after the PowerManagerService

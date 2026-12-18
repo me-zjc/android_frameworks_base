@@ -293,6 +293,20 @@ public final class DisplayManagerService extends SystemService {
 
     /** {@link DisplayBlanker} used by all {@link DisplayPowerController}s. */
     private final DisplayBlanker mDisplayBlanker = new DisplayBlanker() {
+        @Override
+        public void onBacklightBlankedChanged(int displayId, boolean blanked) {
+            if (displayId != Display.DEFAULT_DISPLAY) {
+                return;
+            }
+            synchronized (mSyncRoot) {
+                final LogicalDisplay display = mLogicalDisplayMapper.getDisplayLocked(displayId);
+                if (display != null) {
+                    mDefaultBacklightBlanked = blanked;
+                    updateViewportPowerStateLocked(display);
+                }
+            }
+        }
+
         // Synchronized to avoid race conditions when updating multiple display states.
         @Override
         public synchronized void requestDisplayState(int displayId, int state, float brightness,
@@ -392,6 +406,8 @@ public final class DisplayManagerService extends SystemService {
     // input from an external source.  Used by the input system.
     @GuardedBy("mSyncRoot")
     private final ArrayList<DisplayViewport> mViewports = new ArrayList<>();
+    @GuardedBy("mSyncRoot")
+    private boolean mDefaultBacklightBlanked;
 
     // Persistent data store for all internal settings maintained by the display manager service.
     private final PersistentDataStore mPersistentDataStore = new PersistentDataStore();
@@ -1616,6 +1632,9 @@ public final class DisplayManagerService extends SystemService {
         if (dpc != null) {
             dpc.stop();
         }
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            mDefaultBacklightBlanked = false;
+        }
         mDisplayStates.delete(displayId);
         mDisplayBrightnesses.delete(displayId);
         DisplayManagerGlobal.invalidateLocalDisplayInfoCaches();
@@ -2352,7 +2371,14 @@ public final class DisplayManagerService extends SystemService {
         device.populateViewportLocked(viewport);
         viewport.valid = true;
         viewport.displayId = displayId;
-        viewport.isActive = Display.isActiveState(info.state);
+        viewport.isActive = isViewportActive(viewport, info.state, mDefaultBacklightBlanked);
+    }
+
+    // Keep the logical display on, but let InputReader cancel gestures and ignore panel touches.
+    @VisibleForTesting
+    static boolean isViewportActive(DisplayViewport viewport, int state, boolean blanked) {
+        return Display.isActiveState(state) && !(blanked && viewport.type == VIEWPORT_INTERNAL
+                && viewport.displayId == Display.DEFAULT_DISPLAY);
     }
 
     private void updateViewportPowerStateLocked(LogicalDisplay display) {
@@ -2362,8 +2388,7 @@ public final class DisplayManagerService extends SystemService {
         if (viewportType.isPresent()) {
             for (DisplayViewport d : mViewports) {
                 if (d.type == viewportType.get() && info.uniqueId.equals(d.uniqueId)) {
-                    // Update display view port power state
-                    d.isActive = Display.isActiveState(info.state);
+                    d.isActive = isViewportActive(d, info.state, mDefaultBacklightBlanked);
                 }
             }
             if (mInputManagerInternal != null) {

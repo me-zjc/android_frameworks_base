@@ -24,4 +24,7 @@ public interface DisplayBlanker {
      * Requests the specified display state and brightness levels for the specified displayId.
      */
     void requestDisplayState(int displayId, int state, float brightness, float sdrBrightness);
+
+    /** Updates touch input when the backlight changes without a display power transition. */
+    void onBacklightBlankedChanged(int displayId, boolean blanked);
 }

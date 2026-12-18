@@ -536,7 +536,12 @@ public final class ColorDisplayService extends SystemService {
         }
 
         if (mReduceBrightColorsTintController.isAvailable(getContext())) {
+            final boolean wasBlanked = mReduceBrightColorsTintController.isBacklightBlanked();
             mReduceBrightColorsTintController.setActivated(null);
+            // The next user may not have completed setup, so no activation callback is guaranteed.
+            if (wasBlanked && mReduceBrightColorsListener != null) {
+                mReduceBrightColorsListener.onReduceBrightColorsActivationChanged(false, false);
+            }
         }
     }
 

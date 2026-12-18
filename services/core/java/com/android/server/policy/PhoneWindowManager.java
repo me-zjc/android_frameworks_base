@@ -1156,17 +1156,13 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
     private boolean disableReduceBright() {
         File brightnessFile = BrightnessUtils.getBrightnessFile();
-        boolean reduceBrightEnable = Settings.Secure.getInt(
+        final int userId = mCurrentUserId;
+        boolean reduceBrightEnable = Settings.Secure.getIntForUser(
                 mContext.getContentResolver(),
-                Settings.Secure.REDUCE_BRIGHT_COLORS_ACTIVATED,
-                0) == 1;
-        // 有屏幕文件且息屏开启则屏幕亮度调为最亮并关闭息屏
+                Settings.Secure.REDUCE_BRIGHT_COLORS_ACTIVATED, 0, userId) == 1;
         if (Objects.nonNull(brightnessFile) && reduceBrightEnable) {
-            Settings.Secure.putInt(
-                    mContext.getContentResolver(),
-                    Settings.Secure.REDUCE_BRIGHT_COLORS_ACTIVATED,
-                    0);
-            return true;
+            return Settings.Secure.putIntForUser(mContext.getContentResolver(),
+                    Settings.Secure.REDUCE_BRIGHT_COLORS_ACTIVATED, 0, userId);
         }
         return false;
     }

@@ -382,6 +382,7 @@ final class DisplayPowerState {
     void setBacklightBlanked(boolean blanked) {
         if (mBacklightBlanked != blanked) {
             mBacklightBlanked = blanked;
+            mBlanker.onBacklightBlankedChanged(mDisplayId, blanked);
             mScreenReady = false;
             scheduleScreenUpdate();
         }
